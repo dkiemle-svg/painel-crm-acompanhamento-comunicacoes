@@ -832,7 +832,11 @@ textarea.askinput.alto{height:auto;min-height:96px;resize:vertical;padding:9px 1
   <div id="viewEmail" style="display:none">
     <div class="toolbar">
       <span class="tag" id="eStamp"></span>
-      <button class="btn sm" id="eReload" style="margin-left:auto">↻ Recarregar</button>
+      <select class="field" id="eOrd" aria-label="Ordenar por data" style="margin-left:auto">
+        <option value="desc">Data: mais recentes primeiro</option>
+        <option value="asc">Data: mais antigos primeiro</option>
+      </select>
+      <button class="btn sm" id="eReload">↻ Recarregar</button>
       <button class="btn sm" id="eCsv">⭳ CSV</button>
     </div>
     <div class="kpis" id="eKpis"></div>
@@ -4092,7 +4096,9 @@ function sVisible(){
 
 /* ---------- desenho ---------- */
 /* ================= Email · Sonho (aquecimento de domínio · dados do CleverTap) ================= */
-const eui = {plano:[], rows:[], loaded:false, loading:false, err:"", at:0, open:{}, bound:false, entered:false};
+const EORD_KEY = "email_sonho_ordem";
+const eui = {plano:[], rows:[], loaded:false, loading:false, err:"", at:0, open:{}, bound:false, entered:false,
+             ord:(() => { try{ return localStorage.getItem(EORD_KEY) === "asc" ? "asc" : "desc"; }catch(e){ return "desc"; } })()};
 function ePrep(r){
   ["enviados","qualificados","visualizados","clicados","conv_unicas","erros","descadastros"].forEach(k => r[k] = Number(r[k]) || 0);
   ["entregues","bounces","spam"].forEach(k => r[k] = r[k] == null ? null : Number(r[k]));
@@ -4154,12 +4160,18 @@ const E_COLS = [
   ["Spam",          a => pInt(a.spam)]
 ];
 function eDias(){
-  const hoje = eHoje(), porDia = {};
+  const hoje = eHoje(), porDia = {}, dir = eui.ord === "asc" ? 1 : -1;
   eui.rows.forEach(r => (porDia[r._d] = porDia[r._d] || []).push(r));
   const datas = new Set(eui.plano.map(d => d.data));
-  const dias = eui.plano.map(d => ({d, camp:(porDia[d.data] || []).slice().sort((x, y) => (x._t || 0) - (y._t || 0)), a:eAgg(porDia[d.data] || [])}));
-  const fora = eui.rows.filter(r => !datas.has(r._d)).sort((x, y) => (y._t || 0) - (x._t || 0));
-  return {hoje, dias, fora};
+  const porHora = l => l.slice().sort((x, y) => dir * ((x._t || 0) - (y._t || 0)));
+  /* dias do plano de aquecimento (entram nos totais do plano) */
+  const dias = eui.plano.map(d => ({d, camp:porHora(porDia[d.data] || []), a:eAgg(porDia[d.data] || [])}));
+  /* dias com envio fora do plano (depois do aquecimento, testes etc.): uma linha por dia, sem limite */
+  const extras = Object.keys(porDia).filter(k => k && !datas.has(k))
+    .map(k => ({d:{data:k, dia:null, extra:true}, camp:porHora(porDia[k]), a:eAgg(porDia[k])}));
+  const todos = dias.concat(extras).sort((x, y) => dir * x.d.data.localeCompare(y.d.data));
+  const fora = eui.rows.filter(r => !datas.has(r._d));
+  return {hoje, dias, todos, fora};
 }
 function eKpis(D){
   const {hoje, dias} = D, n = dias.length;
@@ -4184,56 +4196,67 @@ function eKpis(D){
 }
 function eRow(cells, cls, extra){ return "<tr" + (cls ? ' class="' + cls + '"' : "") + (extra || "") + ">" + cells + "</tr>"; }
 function eTable(D){
-  const {hoje, dias, fora} = D, nC = E_COLS.length;
-  let h = '<table class="pv-tbl"><thead><tr><th class="l">Dia</th><th class="l">Data</th><th class="l">Status</th><th>Limite do dia</th><th>Throttle<small>por 5 min</small></th><th>Envios<small>por hora</small></th>' +
+  const {hoje, dias, todos} = D, nC = E_COLS.length, seta = eui.ord === "asc" ? "▲" : "▼";
+  let h = '<table class="pv-tbl"><thead><tr><th class="l">Dia</th><th class="l on" data-eo="1" title="Clique para inverter a ordem por data">Data <span class="thmk">' + seta + '</span></th><th class="l">Status</th><th>Limite do dia</th><th>Throttle<small>por 5 min</small></th><th>Envios<small>por hora</small></th>' +
     E_COLS.map(c => "<th>" + c[0] + "</th>").join("") + "</tr></thead><tbody>";
   const cel = (a, d) => E_COLS.map(c => "<td>" + c[1](a, d) + "</td>").join("");
   const vazio = E_COLS.map(() => "<td>—</td>").join("");
-  dias.forEach(x => {
-    const d = x.d, aberto = !!eui.open[d.dia], temC = x.camp.length > 0, fut = d.data > hoje;
+  const chip = (t, col) => '<span class="em-chip" style="--c:var(--c-' + col + ')">' + t + "</span>";
+  todos.forEach(x => {
+    const d = x.d, chave = d.data, aberto = !!eui.open[chave], temC = x.camp.length > 0, fut = d.data > hoje;
     const cls = "em-day" + (fut ? " em-fut" : "") + (d.data === hoje ? " em-hoje" : "");
-    h += eRow('<td class="l"><span class="em-car">' + (temC ? (aberto ? "▾" : "▸") : "") + "</span>Day " + d.dia + '</td><td class="l">' + pDM(d.data) + '</td><td class="l">' + eStatus(d, x.a, hoje) + "</td><td>" + pInt(d.limite) + "</td><td>" + pInt(d.throttle_5min) + "</td><td>" + pInt(d.enviados_hora) + "</td>" +
-      (fut ? vazio : cel(x.a, d)), cls, ' data-ed="' + d.dia + '"');
+    const car = '<span class="em-car">' + (temC ? (aberto ? "▾" : "▸") : "") + "</span>";
+    if(d.extra){
+      h += eRow('<td class="l">' + car + "—</td><td class=\"l\">" + pDM(d.data) + '</td><td class="l">' + (d.data === hoje ? chip("Hoje", "info") : chip("Fora do plano", "info")) +
+        "</td><td>—</td><td>—</td><td>—</td>" + cel(x.a, null), cls, ' data-ed="' + chave + '"');
+    } else {
+      h += eRow('<td class="l">' + car + "Day " + d.dia + '</td><td class="l">' + pDM(d.data) + '</td><td class="l">' + eStatus(d, x.a, hoje) + "</td><td>" + pInt(d.limite) + "</td><td>" + pInt(d.throttle_5min) + "</td><td>" + pInt(d.enviados_hora) + "</td>" +
+        (fut ? vazio : cel(x.a, d)), cls, ' data-ed="' + chave + '"');
+    }
     if(aberto) x.camp.forEach(r => {
       h += eRow('<td class="l" colspan="2">↳ ' + esc(r._lbl) + " · " + esc(r.nome || r.campaign_id) + '</td><td class="l">' + esc(r.status === "COMPLETED" ? "Enviado" : (r.status || "")) + "</td><td></td><td></td><td></td>" + cel(eAgg([r]), null), "em-sub");
     });
   });
-  if(fora.length){
-    h += '<tr class="em-grp"><td colspan="' + (nC + 6) + '">Fora do plano (testes e envios em datas sem limite definido)</td></tr>';
-    fora.forEach(r => {
-      h += eRow('<td class="l" colspan="2">' + pDM(r._d) + " " + esc(r._lbl) + " · " + esc(r.nome || r.campaign_id) + '</td><td class="l">' + esc(r.status === "COMPLETED" ? "Enviado" : (r.status || "")) + "</td><td></td><td></td><td></td>" + cel(eAgg([r]), null), "em-sub");
-    });
-  }
   const t = eAgg(eui.rows.filter(r => dias.some(x => x.d.data === r._d)));
+  const g = eAgg(eui.rows);
   h += '</tbody><tfoot><tr><td class="l" colspan="3">Total no plano</td><td>' + pInt(dias.reduce((s, x) => s + Number(x.d.limite), 0)) + "</td><td></td><td></td>" +
-    E_COLS.map(c => "<td>" + (c[0] === "% do limite" ? "" : c[1](t, null)) + "</td>").join("") + "</tr></tfoot></table>";
+    E_COLS.map(c => "<td>" + (c[0] === "% do limite" ? "" : c[1](t, null)) + "</td>").join("") + "</tr>" +
+    (D.fora.length ? '<tr><td class="l" colspan="3">Total geral (com fora do plano)</td><td></td><td></td><td></td>' +
+      E_COLS.map(c => "<td>" + (c[0] === "% do limite" ? "" : c[1](g, null)) + "</td>").join("") + "</tr>" : "") +
+    "</tfoot></table>";
   return h;
 }
 function eCsv(){
   const D = eDias(), num = v => v == null ? "" : String(Math.round(v * 100) / 100).replace(".", ",");
   const cel = v => { v = String(v == null ? "" : v); return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
   const rows = [["Dia","Data","Limite do dia","Throttle 5 min","Envios por hora","Enviados","% do limite","Qualificados","Entregues","Aberturas","Abertura ÷ enviados %","Cliques","CTR %","Conv. únicas","Erros","Descadastros","Bounces","Spam","Campanhas"]];
-  D.dias.forEach(x => { const a = x.a, d = x.d;
-    rows.push(["Day " + d.dia, d.data.slice(8) + "/" + d.data.slice(5, 7) + "/" + d.data.slice(0, 4), d.limite, d.throttle_5min, d.enviados_hora, a.enviados, num(d.limite ? 100 * a.enviados / d.limite : null), a.qualificados, a.entregues,
+  D.todos.forEach(x => { const a = x.a, d = x.d;
+    rows.push([d.extra ? "Fora do plano" : "Day " + d.dia, d.data.slice(8) + "/" + d.data.slice(5, 7) + "/" + d.data.slice(0, 4), d.limite, d.throttle_5min, d.enviados_hora, a.enviados, num(d.limite ? 100 * a.enviados / d.limite : null), a.qualificados, a.entregues,
       a.visualizados, num(a.abertura), a.clicados, num(a.ctr), a.conv_unicas, a.erros, a.descadastros, a.bounces, a.spam, x.camp.map(r => r._lbl + " " + (r.nome || "")).join(" | ")]); });
   const blob = new Blob(["﻿" + rows.map(r => r.map(cel).join(";")).join("\r\n")], {type:"text/csv;charset=utf-8"});
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
   a.download = "email-sonho_" + new Date().toISOString().slice(0, 10) + ".csv";
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-  toast("CSV exportado (" + D.dias.length + " dias do plano)");
+  toast("CSV exportado (" + D.todos.length + " dias)");
 }
 function emailBind(){
   eui.bound = true;
   const $ = id => document.getElementById(id);
   $("eReload").addEventListener("click", () => emailCarrega());
   $("eCsv").addEventListener("click", () => eCsv());
-  $("eTable").addEventListener("click", e => { const tr = e.target.closest("tr[data-ed]"); if(!tr) return; const k = tr.dataset.ed; eui.open[k] = !eui.open[k]; render(); });
+  const setOrd = o => { eui.ord = o === "asc" ? "asc" : "desc"; try{ localStorage.setItem(EORD_KEY, eui.ord); }catch(e){} render(); };
+  $("eOrd").value = eui.ord;
+  $("eOrd").addEventListener("change", e => setOrd(e.target.value));
+  $("eTable").addEventListener("click", e => {
+    if(e.target.closest("th[data-eo]")){ setOrd(eui.ord === "asc" ? "desc" : "asc"); return; }
+    const tr = e.target.closest("tr[data-ed]"); if(!tr) return; const k = tr.dataset.ed; eui.open[k] = !eui.open[k]; render(); });
 }
 function renderEmail(){
   const $ = id => document.getElementById(id);
   if(!$("viewEmail")) return;
   if(!eui.bound) emailBind();
   if(!eui.entered && sb && euSou){ eui.entered = true; if(!eui.loading && (!eui.loaded || Date.now() - eui.at > 60000)) emailCarrega(); }
+  $("eOrd").value = eui.ord;
   $("eReload").disabled = eui.loading;
   $("eReload").textContent = eui.loading ? "Carregando…" : "↻ Recarregar";
   const at = eui.rows.reduce((m, r) => r.atualizado_em > m ? r.atualizado_em : m, "");
@@ -4246,10 +4269,11 @@ function renderEmail(){
   const D = eDias();
   $("brandCount").textContent = pInt(eui.rows.length) + " emails";
   $("eNote").innerHTML = "Fonte: CleverTap · campanhas de Email. “Aberturas” são aberturas totais (pode passar de 100% dos enviados, por aberturas repetidas e proteção de privacidade). CTR = cliques ÷ aberturas, como no Clever. " +
-    "Entregues, bounces e spam só aparecem quando o provedor de email manda os callbacks ao CleverTap; hoje o Clever mostra “Delivered 0”, então ficam “—”. Clique num dia para ver os emails dele.";
+    "Entregues, bounces e spam só aparecem quando o provedor de email manda os callbacks ao CleverTap; hoje o Clever mostra “Delivered 0”, então ficam “—”. Clique num dia para ver os emails dele · clique em “Data” ou use o seletor para inverter a ordem.";
   $("eKpis").innerHTML = eKpis(D);
   $("eTable").innerHTML = eTable(D);
-  $("eFoot").textContent = pInt(D.dias.length) + " dias no plano · " + pInt(eui.rows.length) + " emails registrados" + (D.fora.length ? " (" + D.fora.length + " fora do plano, não entram nos totais)" : "");
+  $("eFoot").textContent = pInt(D.dias.length) + " dias no plano · " + pInt(eui.rows.length) + " emails registrados" + (D.fora.length ? " (" + D.fora.length + " fora do plano, entram só no total geral)" : "") +
+    " · ordem: " + (eui.ord === "asc" ? "mais antigos primeiro" : "mais recentes primeiro");
 }
 /* ================= fim Email · Sonho ================= */
 
